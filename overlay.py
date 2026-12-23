@@ -21,6 +21,7 @@ import tkinter as tk
 from tkinter import messagebox
 
 import advisor_engine
+import build_advisor as builds
 import seal_advisor
 import shop_advisor
 import spvision
@@ -120,9 +121,28 @@ class App:
 
         tk.Label(outer, text="红藤秘弈", fg=ACCENT, bg=BG,
                  font=_font(16, "bold")).pack(anchor="w")
+
+        raw_now = advisor_engine.load_raw_state()
+        self.build_var = tk.StringVar(value=builds.display_option(raw_now.get("build")))
+        build_row = tk.Frame(outer, bg=BG)
+        build_row.pack(fill="x", pady=(4, 1))
+        tk.Label(build_row, text="目标流派", fg=MUTED, bg=BG,
+                 font=_font(9)).pack(side="left")
+        self.build_menu = tk.OptionMenu(build_row, self.build_var, *builds.BUILD_CHOICES,
+                                       command=self._on_build_change)
+        self.build_menu.configure(bg=BG2, fg=FG, activebackground=BG2, activeforeground=ACCENT,
+                                  highlightthickness=0, relief="flat", bd=0, padx=6,
+                                  font=_font(9))
+        self.build_menu["menu"].configure(bg=BG2, fg=FG, activebackground=ACCENT,
+                                          activeforeground="#171717", font=_font(9))
+        self.build_menu.pack(side="right")
+        self.build_hint_var = tk.StringVar(value="")
+        tk.Label(outer, textvariable=self.build_hint_var, fg=GREEN, bg=BG, justify="left",
+                 anchor="w", wraplength=380, font=_font(8)).pack(anchor="w")
+
         self.conn = tk.Label(outer, text="● 正在寻找《白银之城》窗口…", fg=MUTED, bg=BG,
                              font=_font(9))
-        self.conn.pack(anchor="w", pady=(1, 10))
+        self.conn.pack(anchor="w", pady=(5, 8))
 
         self.info_var = tk.StringVar(value="轮次 —　目标 —　我方 —\n出牌 —　弃牌 —")
         tk.Label(outer, textvariable=self.info_var, fg=FG, bg=BG, justify="left",
@@ -178,6 +198,7 @@ class App:
 
         root.bind("<F8>", lambda e: self.analyze_click())
         self.ensure_state_file()
+        self._refresh_build_hint()
         self.root.after(500, self.tick)
 
     # ------------------------------------------------------------------ state
@@ -207,6 +228,8 @@ class App:
             fresh["build"] = old_raw["build"]
         if session_id:
             fresh["game_session"] = session_id
+        if builds.is_auto(fresh.get("build")):
+            fresh["auto_build"] = builds.starter_for_session(session_id)
         advisor_engine.save_raw_state(fresh, self.state_path())
         return fresh
 
@@ -224,6 +247,8 @@ class App:
             # which game process it belongs to. A non-default state without a
             # session marker is from an older version and may be stale.
             raw["game_session"] = session_id
+            if builds.is_auto(raw.get("build")) and not raw.get("auto_build"):
+                raw["auto_build"] = builds.starter_for_session(session_id)
             advisor_engine.save_raw_state(raw, self.state_path())
             return False
         self._fresh_run_state(raw, session_id)
@@ -248,9 +273,33 @@ class App:
         self._log_auto("已手动重置本局状态（保留主牌型）。")
         self.set_text(
             hand="已重置，等待识别下一屏…", action="", detail=" ", extra="",
-            note=f"本局已重置：等级、知情者、joy_cards、印章已清空；保留主牌型「{raw.get('build', '双发')}」。",
+            note=f"本局已重置：等级、知情者、joy_cards、印章已清空；保留流派「{builds.display_option(raw.get('build'))}」。",
         )
+        self._refresh_build_hint()
         return True
+
+    def _refresh_build_hint(self, raw=None):
+        raw = raw if raw is not None else advisor_engine.load_raw_state()
+        resolved = builds.resolve_build(raw)
+        prefix = "自动选择 → " if builds.is_auto(raw.get("build")) else "目标："
+        self.build_hint_var.set(f"{prefix}{resolved}：{builds.BUILD_INFO.get(resolved, '')}")
+        self.build_var.set(builds.display_option(raw.get("build")))
+
+    def _on_build_change(self, label):
+        raw = advisor_engine.load_raw_state()
+        value = "auto" if label == builds.AUTO_LABEL else label
+        raw["build"] = value
+        if value == "auto":
+            raw.pop("auto_build", None)
+            raw["auto_build"] = builds.resolve_build(raw)
+        else:
+            raw.pop("auto_build", None)
+        advisor_engine.save_raw_state(raw, self.state_path())
+        self._clear_analysis_cache()
+        self._refresh_build_hint(raw)
+        resolved = builds.resolve_build(raw)
+        self._log_auto(f"手动切换目标流派为：{builds.display_option(value)}（当前方向 {resolved}）。")
+        self.note_var.set(f"已切换：{builds.display_option(value)}　当前方向 {resolved}。下一屏起按新流派给建议。")
 
     # --------------------------------------------------- auto purchase tracker
     def _log_auto(self, text):
@@ -374,9 +423,13 @@ class App:
                 notes.append(f"买 {name} → {hand}升到{int(old)+1}级")
                 changed = True
             else:
-                existing = [k.get("name", "") if isinstance(k, dict) else k for k in raw.get("knowers", [])]
-                aliases = {name, name.replace("血蔷薇之冠", "血蔷之冠"), name.replace("血蔷之冠", "血蔷薇之冠")}
-                if any(e in aliases for e in existing):
+                existing = [builds.canonical_name(k.get("name", "") if isinstance(k, dict) else k)
+                            for k in raw.get("knowers", [])]
+                if builds.canonical_name(name) in existing:
+                    continue
+                slots = int(raw.get("slots") or 5)
+                if len(existing) >= slots:
+                    notes.append(f"⚠ {name} 已推荐，但知情者格已满（{len(existing)}/{slots}），未记")
                     continue
                 raw.setdefault("knowers", []).append({"name": name})
                 notes.append(f"买知情者 {name}")
@@ -421,6 +474,7 @@ class App:
                 if self._game_session and not raw.get("game_session"):
                     raw["game_session"] = self._game_session
                 advisor_engine.save_raw_state(raw)
+                self._refresh_build_hint(raw)
                 self.note_var.set("已保存 state.json，下次分析即时生效。")
                 win.destroy()
             except Exception as e:
@@ -475,6 +529,7 @@ class App:
                 self.last_kind = None
                 return
             self._sync_game_session(hwnd, advisor_engine.load_raw_state())
+            self._refresh_build_hint()
             im = spvision.capture_window(hwnd)
             lines = spvision.ocr_from_pil(im)
             kind = spvision.screen_kind(lines)
@@ -521,7 +576,8 @@ class App:
                 extras = []
                 if rec["action"] == "discard":
                     msg = "建议先弃牌：\n" + advisor_engine.positions_short(cards, rec["positions"])
-                    detail = "当前最高：" + detail
+                    detail = (f"追「{rec.get('build', '')}」：{rec.get('build_info', '')}　"
+                              "当前最高：" + detail)
                     extras.append("不弃直接出：" + advisor_engine.positions_short(cards, rec.get("best_play_positions", rec["positions"])) +
                                   f"（{data.get('牌型')} {data.get('分数')}）")
                 else:

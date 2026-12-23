@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import score as _score
 import advise as _advise
 import strategy as _strategy
+import build_advisor as _builds
 
 
 RANKS = _score.RANKS
@@ -48,7 +49,7 @@ LEVEL_INC = {
 KNOWN_IDS = {"辐射": "radiate", "同盟": "alliance", "苦修": "kuxiu", "穷途之冠": "qiongtu"}
 
 DEFAULT_STATE = {
-    "build": "双发",
+    "build": "auto",
     "levels": {},
     "knowers": [],
     "joy_cards": [],
@@ -156,6 +157,7 @@ def analyze_round(cards, target, current, plays, discards, raw_state=None):
     """Return a plain-dict recommendation for one round screen."""
     raw_state = raw_state or load_raw_state()
     st, joy = normalize_state(raw_state)
+    build = _builds.resolve_build(raw_state, cards)
     plays = max(1, int(plays))
     discards = max(0, int(discards))
     st["plays"] = plays
@@ -175,22 +177,30 @@ def analyze_round(cards, target, current, plays, discards, raw_state=None):
         best = choices[0]
 
     kind, pos, data = "play", list(best["位置"]), best
+    build_move = None
     try:
-        move = _strategy.plan(cards, st, need) if need > 0 else None
-        if move:
-            kind, pos, data = move
+        build_move = _builds.choose_action(cards, st, choices, build, need)
     except Exception:
-        pass
+        build_move = None
+    if build_move:
+        kind, pos, data = build_move
+    else:
+        try:
+            move = _strategy.plan(cards, st, need) if need > 0 else None
+            if move:
+                kind, pos, data = move
+        except Exception:
+            pass
 
-    if not target:
-        kind, pos, data = "play", list(best["位置"]), best
+        if not target:
+            kind, pos, data = "play", list(best["位置"]), best
 
     # Always keep the raw best-play option visible, and (when useful) also
     # show a concrete discard plan, so the UI can say both "弃哪张" and
     # "打哪张" instead of hiding one behind the other.
     can_finish = bool(need and data.get("分数", 0) >= need)
     discard_positions = list(pos) if kind == "discard" else []
-    if need > 0 and not can_finish and discards > 0 and not discard_positions:
+    if build_move is None and need > 0 and not can_finish and discards > 0 and not discard_positions:
         try:
             goal = need if plays == 1 else need / plays
             drop = _strategy.draw(cards, st, goal, best["分数"])
@@ -210,8 +220,10 @@ def analyze_round(cards, target, current, plays, discards, raw_state=None):
         "need": need,
         "can_finish": can_finish,
         "cards": list(cards),
-        "best_play_positions": list(best["位置"]),
-        "best_play": best,
+        "build": build,
+        "build_info": _builds.BUILD_INFO.get(build, ""),
+        "best_play_positions": list(best["位置"]) if kind == "discard" else list(data["位置"]),
+        "best_play": best if kind == "discard" else data,
         "discard_positions": discard_positions,
     }
 
@@ -251,10 +263,11 @@ def order_advice(cards, target, current, plays, discards, raw_state=None):
     """
     raw_state = raw_state or load_raw_state()
     st, joy = normalize_state(raw_state)
+    build = _builds.resolve_build(raw_state, cards)
     ks = st["knowers"]
     if len(ks) < 2 or len(ks) > 8:
         return None
-    key = (tuple(cards), target, current, plays, discards,
+    key = (tuple(cards), target, current, plays, discards, build,
            json.dumps([{k: v for k, v in x.items() if k not in ("id",)} for x in ks],
                       ensure_ascii=False, sort_keys=True),
            json.dumps(st.get("levels") or {}, ensure_ascii=False, sort_keys=True),
@@ -269,12 +282,14 @@ def order_advice(cards, target, current, plays, discards, raw_state=None):
         return None
     if not choices:
         return None
+    accepted = _builds.TARGET_TYPES.get(build, {build})
+    ranked = [c for c in choices if c["牌型"] in accepted] or choices
     # The top candidates are enough to see which order scores best; for small
     # rosters (<=5) use a wider slice.
     limit = 30 if len(ks) <= 6 else 12
     cand = []
     seen = set()
-    for c in choices:
+    for c in ranked:
         k = tuple(c["位置"])
         if k not in seen:
             seen.add(k)
@@ -282,7 +297,7 @@ def order_advice(cards, target, current, plays, discards, raw_state=None):
             if len(cand) >= limit:
                 break
     cur = tuple(range(len(ks)))
-    base = choices[0]["分数"]
+    base = ranked[0]["分数"]
     best = (base, cur)
     for perm in permutations(range(len(ks))):
         if perm == cur:

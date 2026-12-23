@@ -6,8 +6,9 @@ concrete “buy / skip” list.
 """
 from __future__ import annotations
 
-from market import WEIGHTS, LAGER
+from market import LAGER
 import seal_advisor
+import build_advisor as builds
 
 
 EFFECT_SHORT = {
@@ -20,7 +21,7 @@ EFFECT_SHORT = {
     "四彩拉格": "四家族升级：+40传闻/+4可信度",
     "完美拉格": "族中秘闻升级：+40传闻/+5可信度",
     "孤独拉格": "散证升级：+10传闻/+2可信度",
-    "镜中之冠": "双发时 +10 可信度",
+    "镜中之冠": "双发或三二互证时 +10 可信度",
     "默契之冠": "双发时 +60 传闻",
     "双子之冠": "包含成对时 +8 可信度",
     "双射之冠": "包含成对时 +8 可信度",
@@ -29,6 +30,7 @@ EFFECT_SHORT = {
     "节俭": "按剩余弃牌次数加传闻",
     "辐射": "所有打出的牌都参与计分",
     "血蔷薇之冠": "每张计分的蔷薇牌 +3 可信度",
+    "血蔷之冠": "每张计分的蔷薇牌 +3 可信度",
     "血亲之冠": "同族时 +60 传闻",
     "偶合之冠": "偶数点数的计分牌每张 +4 可信度",
     "金月之冠": "每张计分的月牙牌 +3 可信度",
@@ -39,21 +41,27 @@ EFFECT_SHORT = {
     "首秀": "J/Q/K 计分时 +6 可信度",
     "穷途之冠": "剩余弃牌≥2时 +15 可信度",
     "最后一战": "最后一次出牌时可信度 ×3",
-    "辐射": "所有打出的牌都参与计分",
     "同盟": "月牙与蔷薇视作同一花色",
     "苦修": "回合结束剩余弃牌≥3可成长",
+    "二进之冠": "恰好两张牌计分时 +15 可信度",
+    "顺与从": "成顺子/同花顺时可信度 ×3",
+    "跳跃": "5张不同点数且相邻间隔≤2时，可视为顺子（同族可升为族中秘闻）",
+    "偶数至上": "偶数点数的计分牌额外触发一次",
+    "奇数至上": "奇数点数的计分牌额外触发一次",
+    "储君之冠": "每张计分牌额外 +3 传闻、+2 可信度",
+    "安可": "J/Q/K 计分时额外触发一次",
+    "饱和集": "计分牌达到 5 张时 +4 可信度",
+    "亲与爱": "同族/同花顺时可信度 ×2",
+    "弃子之冠": "每有 1 张未计分的牌 +20 传闻",
+    "互斥集": "多张计分牌点数各不相同 +60 传闻",
+    "同乐之冠": "同族/同花顺时 +10 可信度（离线评估）",
+    "承继之冠": "成顺子/同花顺时 +60 传闻",
+    "流淌之冠": "成顺子/同花顺时 +12 可信度",
+    "特权": "经济/特权效果，尚未计入离线分数",
 }
 
-# For a 双发 (two-pair) build these are the natural pair/two-pair pieces.
-PAIR_BOOST = {
-    "镜中之冠": 8, "默契之冠": 8, "双射之冠": 6, "双子之冠": 6,
-    "孪生之冠": 6, "同谋": 4, "节俭": 4, "辐射": 5, "血蔷薇之冠": 4,
-}
-FLUSH_ONLY = {"同盟", "亲与爱", "顺与从", "承继之冠", "血亲之冠", "同乐之冠", "亲与爱", "饱和集"}
-
-# Items that exist in the shop but are not in the upstream "recommend"
-# weight table. They are still listed so the overlay doesn't silently ignore
-# half of the shop; they simply have no automatic buy verdict.
+# Items that exist in the shop but are not in the upgraded scoring model.
+# They are still listed so the overlay doesn't silently ignore half the shop.
 EXTRA_NAMES = ["高等教育", "平民史观", "潜能"]
 
 
@@ -71,17 +79,17 @@ def analyze_shop(lines, raw_state):
     """
     from spvision import normtext
     alltext = "|".join(normtext(l.get("t", "")) for l in lines)
-    build = str(raw_state.get("build") or "双发")
+    build = builds.resolve_build(raw_state)
     owned = []
     for k in raw_state.get("knowers") or []:
         if isinstance(k, dict):
-            owned.append(str(k.get("name", "")))
+            owned.append(builds.canonical_name(str(k.get("name", ""))))
         else:
-            owned.append(str(k))
+            owned.append(builds.canonical_name(str(k)))
     slots = int(raw_state.get("slots") or 5)
 
     names = []
-    for n in list(LAGER) + list(WEIGHTS):
+    for n in list(LAGER) + list(builds.KNOWER_NAMES):
         if n not in names and _has(alltext, n):
             names.append(n)
 
@@ -100,18 +108,10 @@ def analyze_shop(lines, raw_state):
             else:
                 item["verdict"] = "不推荐"
                 item["weight"] = 0
-                item["why"] = f"升级的是{hand}，不是主牌型{build}"
+                item["why"] = f"升级的是{hand}，当前方向是{build}"
         else:
-            w = WEIGHTS.get(n, 0)
-            item["owned"] = n in owned or (n == "血蔷之冠" and "血蔷薇之冠" in owned)
-            if build == "双发":
-                w += PAIR_BOOST.get(n, 0)
-                if n in FLUSH_ONLY:
-                    w -= 5
-            elif build in ("同族", "族中秘闻"):
-                if n in FLUSH_ONLY:
-                    w += 5
-            w = max(0, w)
+            w = builds.knower_weight(n, build)
+            item["owned"] = builds.canonical_name(n) in owned
             item["weight"] = w
             if item["owned"]:
                 item["verdict"] = "已有"
@@ -158,4 +158,5 @@ def analyze_shop(lines, raw_state):
     return {"headline": headline, "detail": detail, "offers": offers,
             "buy": [o["name"] for o in buy], "maybe": [o["name"] for o in maybe],
             "skip": [o["name"] for o in skip], "alltext": alltext,
+            "build": build,
             "other": [n for n in EXTRA_NAMES if _has(alltext, n) and n not in names]}
