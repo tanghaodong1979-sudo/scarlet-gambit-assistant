@@ -211,8 +211,9 @@ class App:
 
     @staticmethod
     def _has_old_run_data(raw):
-        fields = ("levels", "knowers", "joy_cards", "seals", "discards", "plays", "slots")
-        return any(raw.get(key) != advisor_engine.DEFAULT_STATE[key] for key in fields)
+        fields = ("levels", "knowers", "joy_cards", "seals", "discards", "plays", "slots",
+                  "round", "round_total")
+        return any(raw.get(key) != advisor_engine.DEFAULT_STATE.get(key) for key in fields)
 
     def _clear_analysis_cache(self):
         self.last_kind = None
@@ -260,7 +261,7 @@ class App:
         """Manual reset for a new run started inside the same game process."""
         if not messagebox.askyesno(
                 "重置本局",
-                "清空上一局的牌型等级、知情者、joy_cards 和火漆印章？\n主牌型 build 会保留。",
+                "清空上一局的牌型等级、知情者、joy_cards、火漆印章和回合进度？\n流派设置会保留。",
                 parent=self.root):
             return False
         raw = advisor_engine.load_raw_state()
@@ -273,21 +274,52 @@ class App:
         self._log_auto("已手动重置本局状态（保留主牌型）。")
         self.set_text(
             hand="已重置，等待识别下一屏…", action="", detail=" ", extra="",
-            note=f"本局已重置：等级、知情者、joy_cards、印章已清空；保留流派「{builds.display_option(raw.get('build'))}」。",
+            note=f"本局已重置：等级、知情者、joy_cards、印章、回合进度已清空；保留流派「{builds.display_option(raw.get('build'))}」。",
         )
         self._refresh_build_hint()
         return True
 
+    def _record_round_progress(self, raw, round_info):
+        """Persist the round read from the game so the gear can follow it."""
+        if not round_info:
+            return raw
+        try:
+            round_no, total = int(round_info[0]), int(round_info[1])
+        except (TypeError, ValueError, IndexError):
+            return raw
+        if round_no <= 0 or total <= 0:
+            return raw
+        if raw.get("round") == round_no and raw.get("round_total") == total:
+            return raw
+        old_stage = builds.stage_status(raw)
+        raw["round"], raw["round_total"] = round_no, total
+        advisor_engine.save_raw_state(raw, self.state_path())
+        new_stage = builds.stage_status(raw)
+        if builds.is_staged(raw.get("build")) and old_stage["known"] and old_stage["phase"] != new_stage["phase"]:
+            self._log_auto(
+                f"分阶段档位切换：{new_stage['phase_label']}（第{round_no}/{total}回合，"
+                f"出牌→{new_stage['play_build']}，商店→{new_stage['shop_build']}）。"
+            )
+        return raw
+
     def _refresh_build_hint(self, raw=None):
         raw = raw if raw is not None else advisor_engine.load_raw_state()
-        resolved = builds.resolve_build(raw)
-        prefix = "自动选择 → " if builds.is_auto(raw.get("build")) else "目标："
-        self.build_hint_var.set(f"{prefix}{resolved}：{builds.BUILD_INFO.get(resolved, '')}")
+        if builds.is_staged(raw.get("build")):
+            self.build_hint_var.set(builds.staged_hint(raw))
+        else:
+            resolved = builds.resolve_build(raw)
+            prefix = "自动选择 → " if builds.is_auto(raw.get("build")) else "目标："
+            self.build_hint_var.set(f"{prefix}{resolved}：{builds.BUILD_INFO.get(resolved, '')}")
         self.build_var.set(builds.display_option(raw.get("build")))
 
     def _on_build_change(self, label):
         raw = advisor_engine.load_raw_state()
-        value = "auto" if label == builds.AUTO_LABEL else label
+        if label == builds.AUTO_LABEL:
+            value = "auto"
+        elif label == builds.STAGED_LABEL:
+            value = "staged"
+        else:
+            value = label
         raw["build"] = value
         if value == "auto":
             raw.pop("auto_build", None)
@@ -299,7 +331,10 @@ class App:
         self._refresh_build_hint(raw)
         resolved = builds.resolve_build(raw)
         self._log_auto(f"手动切换目标流派为：{builds.display_option(value)}（当前方向 {resolved}）。")
-        self.note_var.set(f"已切换：{builds.display_option(value)}　当前方向 {resolved}。下一屏起按新流派给建议。")
+        if builds.is_staged(value):
+            self.note_var.set(f"已切换到分阶段：{builds.staged_hint(raw)}。")
+        else:
+            self.note_var.set(f"已切换：{builds.display_option(value)}　当前方向 {resolved}。下一屏起按新流派给建议。")
 
     # --------------------------------------------------- auto purchase tracker
     def _log_auto(self, text):
@@ -543,6 +578,8 @@ class App:
 
             if kind == "round":
                 info = spvision.parse_round(lines)
+                self._record_round_progress(raw, info.get("round"))
+                self._refresh_build_hint(raw)
                 hand = spvision.read_hand(im)
                 cards = [h["card"] for h in hand]
                 target = info["target"] or 0
@@ -663,7 +700,10 @@ class App:
 
             if kind == "round_start":
                 whole = "|".join(spvision.normtext(l["t"]) for l in lines)
-                target = spvision.parse_round(lines).get("target")
+                round_info = spvision.parse_round(lines)
+                self._record_round_progress(raw, round_info.get("round"))
+                self._refresh_build_hint(raw)
+                target = round_info.get("target")
                 self.set_text(conn="● 已连接 · 回合开始",
                               info=f"目标 {target or '—'}", hand="", action="点击空白处继续",
                               detail="发牌后会显示出牌建议。", extra="", note="")
