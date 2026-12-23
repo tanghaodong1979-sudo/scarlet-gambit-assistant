@@ -15,13 +15,20 @@ from collections import Counter
 import advise
 import market
 import score
-import stage_advisor as _stage
 
 
 HAND_TYPES = tuple(score.BASE)
 AUTO_LABEL = "自动（按局势）"
-STAGED_LABEL = _stage.STAGED_LABEL
-BUILD_CHOICES = (STAGED_LABEL, AUTO_LABEL) + HAND_TYPES
+# Purely descriptive dropdown labels: players switch gears manually.
+PHASE_TAGS = {"双发": "前中期", "同族": "后期"}
+
+
+def display_name(hand):
+    tag = PHASE_TAGS.get(hand)
+    return f"{hand}（{tag}）" if tag else hand
+
+
+BUILD_CHOICES = (AUTO_LABEL,) + tuple(display_name(h) for h in HAND_TYPES)
 
 BUILD_INFO = {
     "族中秘闻": "同花色且连续五张（同花顺）",
@@ -72,22 +79,18 @@ def is_auto(value):
     )
 
 
-def is_staged(value):
-    return _stage.is_staged(value)
-
-
-def stage_status(raw_state):
-    return _stage.stage_status(raw_state)
-
-
-def staged_hint(raw_state):
-    return _stage.hint(raw_state)
-
-
 def display_option(value):
-    if _stage.is_staged(value):
-        return _stage.STAGED_LABEL
-    return AUTO_LABEL if is_auto(value) or value not in HAND_TYPES else value
+    return AUTO_LABEL if is_auto(value) or value not in HAND_TYPES else display_name(value)
+
+
+def option_value(label):
+    """Map a dropdown label (including its phase tag) back to its state value."""
+    if label == AUTO_LABEL:
+        return "auto"
+    for hand in HAND_TYPES:
+        if label in (hand, display_name(hand)):
+            return hand
+    return label
 
 
 def starter_for_session(session_id=None):
@@ -140,8 +143,6 @@ def resolve_build(raw_state, cards=None):
     """
     raw = raw_state or {}
     value = raw.get("build")
-    if _stage.is_staged(value):
-        return _stage.active_build(raw)
     if not is_auto(value) and value in HAND_TYPES:
         return value
 
@@ -163,19 +164,6 @@ def resolve_build(raw_state, cards=None):
     if saved in HAND_TYPES:
         return saved
     return starter_for_session(raw.get("game_session"))
-
-
-def resolve_shop_build(raw_state):
-    """Direction whose item weights to use at the shop.
-
-    In staged mode this looks one gear ahead during the preparation window:
-    the player still plays 双发, while the shop stocks 同族 pieces for the
-    upcoming switch.
-    """
-    raw = raw_state or {}
-    if _stage.is_staged(raw.get("build")):
-        return _stage.shop_build(raw)
-    return resolve_build(raw)
 
 
 # ---------------------------------------------------------------------------

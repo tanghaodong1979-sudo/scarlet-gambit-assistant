@@ -79,7 +79,7 @@ def analyze_shop(lines, raw_state):
     """
     from spvision import normtext
     alltext = "|".join(normtext(l.get("t", "")) for l in lines)
-    build = builds.resolve_shop_build(raw_state)
+    build = builds.resolve_build(raw_state)
     owned = []
     for k in raw_state.get("knowers") or []:
         if isinstance(k, dict):
@@ -159,6 +159,4 @@ def analyze_shop(lines, raw_state):
             "buy": [o["name"] for o in buy], "maybe": [o["name"] for o in maybe],
             "skip": [o["name"] for o in skip], "alltext": alltext,
             "build": build,
-            "play_build": builds.resolve_build(raw_state),
-            "staged": builds.is_staged(raw_state.get("build")),
             "other": [n for n in EXTRA_NAMES if _has(alltext, n) and n not in names]}

@@ -49,7 +49,7 @@ LEVEL_INC = {
 KNOWN_IDS = {"辐射": "radiate", "同盟": "alliance", "苦修": "kuxiu", "穷途之冠": "qiongtu"}
 
 DEFAULT_STATE = {
-    "build": "staged",
+    "build": "auto",
     "levels": {},
     "knowers": [],
     "joy_cards": [],
