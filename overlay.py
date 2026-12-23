@@ -7,6 +7,7 @@ It never clicks or sends input to the game.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
@@ -99,6 +100,7 @@ class App:
         self.shop_keys_seen = set()
         self.shop_report_cache = {}
         self.shop_notes_cache = {}
+        self._game_session = None
 
         root.title("红藤秘弈")
         root.configure(bg=BG)
@@ -155,9 +157,15 @@ class App:
         tk.Button(row, text="立即分析 (F8)", command=self.analyze_click, bg=BG2, fg=FG,
                   activebackground=BG2, activeforeground=FG, relief="flat",
                   font=_font(9), padx=6).pack(side="right")
-        tk.Button(row, text="状态设置", command=self.open_settings, bg=BG2, fg=FG,
+
+        actions = tk.Frame(outer, bg=BG)
+        actions.pack(fill="x", pady=(6, 0))
+        tk.Button(actions, text="状态设置", command=self.open_settings, bg=BG2, fg=FG,
                   activebackground=BG2, activeforeground=FG, relief="flat",
-                  font=_font(9), padx=6).pack(side="right", padx=(0, 5))
+                  font=_font(9), padx=8).pack(side="left")
+        tk.Button(actions, text="重置本局", command=self.reset_current_run, bg=BG2, fg=FG,
+                  activebackground=BG2, activeforeground=FG, relief="flat",
+                  font=_font(9), padx=8).pack(side="left", padx=(6, 0))
 
         self.note_var = tk.StringVar(value="")
         tk.Label(outer, textvariable=self.note_var, fg=MUTED, bg=BG, justify="left",
@@ -179,6 +187,70 @@ class App:
     def ensure_state_file(self):
         if not os.path.exists(self.state_path()):
             advisor_engine.save_raw_state(advisor_engine.DEFAULT_STATE, self.state_path())
+
+    @staticmethod
+    def _has_old_run_data(raw):
+        fields = ("levels", "knowers", "joy_cards", "seals", "discards", "plays", "slots")
+        return any(raw.get(key) != advisor_engine.DEFAULT_STATE[key] for key in fields)
+
+    def _clear_analysis_cache(self):
+        self.last_kind = None
+        self.last_shop_snapshot = None
+        self.shop_keys_seen.clear()
+        self.shop_report_cache.clear()
+        self.shop_notes_cache.clear()
+
+    def _fresh_run_state(self, old_raw=None, session_id=None):
+        """Clear per-run progress while keeping the player's build preference."""
+        fresh = copy.deepcopy(advisor_engine.DEFAULT_STATE)
+        if old_raw and old_raw.get("build"):
+            fresh["build"] = old_raw["build"]
+        if session_id:
+            fresh["game_session"] = session_id
+        advisor_engine.save_raw_state(fresh, self.state_path())
+        return fresh
+
+    def _sync_game_session(self, hwnd, raw):
+        """Reset automatically when the game process has been restarted."""
+        session_id = spvision.window_session_id(hwnd)
+        if not session_id:
+            return False
+        self._game_session = session_id
+        recorded = raw.get("game_session")
+        if recorded == session_id:
+            return False
+        if not recorded and not self._has_old_run_data(raw):
+            # First launch of this version with a clean state: just remember
+            # which game process it belongs to. A non-default state without a
+            # session marker is from an older version and may be stale.
+            raw["game_session"] = session_id
+            advisor_engine.save_raw_state(raw, self.state_path())
+            return False
+        self._fresh_run_state(raw, session_id)
+        self._clear_analysis_cache()
+        self._log_auto("检测到游戏重新启动，已自动重置本局状态（保留主牌型）。")
+        return True
+
+    def reset_current_run(self):
+        """Manual reset for a new run started inside the same game process."""
+        if not messagebox.askyesno(
+                "重置本局",
+                "清空上一局的牌型等级、知情者、joy_cards 和火漆印章？\n主牌型 build 会保留。",
+                parent=self.root):
+            return False
+        raw = advisor_engine.load_raw_state()
+        session_id = self._game_session or raw.get("game_session")
+        self._fresh_run_state(raw, session_id)
+        self._clear_analysis_cache()
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.destroy()
+        self.settings_win = None
+        self._log_auto("已手动重置本局状态（保留主牌型）。")
+        self.set_text(
+            hand="已重置，等待识别下一屏…", action="", detail=" ", extra="",
+            note=f"本局已重置：等级、知情者、joy_cards、印章已清空；保留主牌型「{raw.get('build', '双发')}」。",
+        )
+        return True
 
     # --------------------------------------------------- auto purchase tracker
     def _log_auto(self, text):
@@ -346,6 +418,8 @@ class App:
                 raw = json.loads(txt.get("1.0", "end"))
                 if not isinstance(raw, dict):
                     raise ValueError("顶层必须是 JSON 对象")
+                if self._game_session and not raw.get("game_session"):
+                    raw["game_session"] = self._game_session
                 advisor_engine.save_raw_state(raw)
                 self.note_var.set("已保存 state.json，下次分析即时生效。")
                 win.destroy()
@@ -400,6 +474,7 @@ class App:
                               note="只读取游戏窗口，绝不点击或控制鼠标。")
                 self.last_kind = None
                 return
+            self._sync_game_session(hwnd, advisor_engine.load_raw_state())
             im = spvision.capture_window(hwnd)
             lines = spvision.ocr_from_pil(im)
             kind = spvision.screen_kind(lines)

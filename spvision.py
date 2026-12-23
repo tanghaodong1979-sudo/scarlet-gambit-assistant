@@ -20,7 +20,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 _user32 = ctypes.windll.user32
 _gdi32 = ctypes.windll.gdi32
+_kernel32 = ctypes.windll.kernel32
 _user32.SetProcessDPIAware()
+
+_kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+_kernel32.OpenProcess.restype = wt.HANDLE
+_kernel32.GetProcessTimes.argtypes = [wt.HANDLE] + [ctypes.POINTER(wt.FILETIME)] * 4
+_kernel32.GetProcessTimes.restype = wt.BOOL
+_kernel32.CloseHandle.argtypes = [wt.HANDLE]
+_kernel32.CloseHandle.restype = wt.BOOL
+_user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+_user32.GetWindowThreadProcessId.restype = wt.DWORD
 
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -48,6 +58,33 @@ def find_game_window():
     except Exception:
         pass
     return found[0][0] if found else None
+
+
+def window_session_id(hwnd):
+    """Return an ID that changes when the window's process is restarted.
+
+    Combining the process ID with its creation time avoids mistaking a reused
+    PID for the same game run. ``None`` means Windows would not provide the
+    information; callers must treat that as "unknown", not as a new session.
+    """
+    if os.name != "nt":
+        return None
+    pid = wt.DWORD()
+    if not _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+        return None
+    process = _kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        created, exited, kernel, user = (wt.FILETIME() for _ in range(4))
+        if not _kernel32.GetProcessTimes(
+                process, ctypes.byref(created), ctypes.byref(exited),
+                ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+        return f"{pid.value}:{ticks}"
+    finally:
+        _kernel32.CloseHandle(process)
 
 
 def client_size(hwnd):
